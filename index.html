@@ -118,17 +118,17 @@
     };
 
     // =========================================================================
-    // CONFIGURACIÓN HOSTING EXTERNO:
+    // CONFIGURACIÓN HOSTING EXTERNO (Firebase Console):
     // =========================================================================
-const firebaseConfig = {
-  apiKey: "AIzaSyCjG6SlQIxupVEnglfBti4pZJnCnnbPoAA",
-  authDomain: "cci-laboratorio-grupo-cocei.firebaseapp.com",
-  projectId: "cci-laboratorio-grupo-cocei",
-  storageBucket: "cci-laboratorio-grupo-cocei.firebasestorage.app",
-  messagingSenderId: "493477446385",
-  appId: "1:493477446385:web:6fb6e8283fba9dac359f50",
-  measurementId: "G-HWTYDC1GH5"
-};
+    const EXTERNAL_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyCjG6SlQIxupVEnglfBti4pZJnCnnbPoAA",
+      authDomain: "cci-laboratorio-grupo-cocei.firebaseapp.com",
+      projectId: "cci-laboratorio-grupo-cocei",
+      storageBucket: "cci-laboratorio-grupo-cocei.firebasestorage.app",
+      messagingSenderId: "493477446385",
+      appId: "1:493477446385:web:6fb6e8283fba9dac359f50",
+      measurementId: "G-HWTYDC1GH5"
+    };
 
     function resolveFirebaseConfig() {
       if (typeof __firebase_config !== 'undefined' && __firebase_config) {
