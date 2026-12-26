@@ -1278,12 +1278,10 @@ const firebaseConfig = {
 
     // Sedes iniciales con contraseñas protegidas por hash SHA-256 (sin texto plano)
     const INITIAL_SEDES = [
-      { id: 'sede-001', code: 'COCEI-001', passwordHash: '', defaultSeed: 'Cocei2026#01', name: 'Matriz Central Cancún', city: 'Cancún, Quintana Roo', address: 'Av. Tulum #215, SM 4, C.P. 77500', sanitaryResponsible: 'Q.F.B. Dr. Ricardo Valdés Mendoza', sanitaryLicense: '4829103', chemist: 'Q.F.B. Alejandro Morales Castillo', chemistLicense: '7412589', status: 'Activo · 24 Horas' },
-      { id: 'sede-002', code: 'COCEI-002', passwordHash: '', defaultSeed: 'Cocei2026#02', name: 'Sucursal Playa del Carmen', city: 'Playa del Carmen, Quintana Roo', address: 'Av. Constituyentes #410, Col. Gonzalo Guerrero', sanitaryResponsible: 'Q.F.B. Elena Guzmán Ortiz', sanitaryLicense: '5192044', chemist: 'Q.F.B. Laura Sánchez Morales', chemistLicense: '6891234', status: 'Activo · 24 Horas' },
-      { id: 'sede-003', code: 'COCEI-003', passwordHash: '', defaultSeed: 'Cocei2026#03', name: 'Sucursal Mérida Altabrisa', city: 'Mérida, Yucatán', address: 'Calle 7 #215, Fracc. Altabrisa', sanitaryResponsible: 'Q.B.P. Fernando Pech Aguilar', sanitaryLicense: '3948120', chemist: 'Q.B.P. Carlos Alberto Mendoza', chemistLicense: '6234901', status: 'Activo · 24 Horas' },
-      { id: 'sede-004', code: 'COCEI-004', passwordHash: '', defaultSeed: 'Cocei2026#04', name: 'Sucursal Chetumal Insurgentes', city: 'Chetumal, Quintana Roo', address: 'Av. Insurgentes #318, Col. Centro', sanitaryResponsible: 'Q.F.B. Patricia Solís Canto', sanitaryLicense: '6029381', chemist: 'Q.F.B. Mariana Herrera Ruiz', chemistLicense: '7123456', status: 'Activo · Matutino/Vespertino' },
-      { id: 'sede-005', code: 'COCEI-005', passwordHash: '', defaultSeed: 'Cocei2026#05', name: 'Sucursal Cozumel Centro', city: 'Cozumel, Quintana Roo', address: 'Av. Rafael E. Melgar #205, Centro', sanitaryResponsible: 'Q.C. Héctor Villanueva Rosado', sanitaryLicense: '4410293', chemist: 'Q.C. Roberto Domínguez Pérez', chemistLicense: '6543210', status: 'Activo · Matutino/Vespertino' },
-      { id: 'sede-006', code: 'COCEI-006', passwordHash: '', defaultSeed: 'Cocei2026#06', name: 'Sucursal Tulum Aldea Zamá', city: 'Tulum, Quintana Roo', address: 'Av. Coba Sur #88, Aldea Zamá', sanitaryResponsible: 'Q.F.B. Gabriela Méndez Tun', sanitaryLicense: '5839201', chemist: 'Q.F.B. Sofía Castillo Ramírez', chemistLicense: '7987654', status: 'Activo · Matutino/Vespertino' }
+      { id: 'sede-001', code: 'COCEI-001', passwordHash: '', defaultSeed: 'Cocei202601', name: 'Matriz Central Cancún', city: 'Cancún, Quintana Roo', address: 'Av. Tulum #215, SM 4, C.P. 77500', sanitaryResponsible: 'Q.F.B. Dr. Ricardo Valdés Mendoza', sanitaryLicense: '4829103', chemist: 'Q.F.B. Alejandro Morales Castillo', chemistLicense: '7412589', status: 'Activo · 24 Horas' },
+      { id: 'sede-002', code: 'COCEI-002', passwordHash: '', defaultSeed: 'Cocei202602', name: 'Sucursal Playa del Carmen', city: 'Playa del Carmen, Quintana Roo', address: 'Av. Constituyentes #410, Col. Gonzalo Guerrero', sanitaryResponsible: 'Q.F.B. Ibrahim Rodriguez Marroquin', sanitaryLicense: '15113495', chemist: 'Q.F.B. Laura Sánchez Morales', chemistLicense: '6891234', status: 'Activo · 24 Horas' },
+      { id: 'sede-003', code: 'COCEI-003', passwordHash: '', defaultSeed: 'Cocei202603', name: 'Sucursal Mérida Altabrisa', city: 'Mérida, Yucatán', address: 'Calle 7 #215, Fracc. Altabrisa', sanitaryResponsible: 'Q.B.P. Fernando Pech Aguilar', sanitaryLicense: '3948120', chemist: 'Q.B.P. Carlos Alberto Mendoza', chemistLicense: '6234901', status: 'Activo · 24 Horas' },
+      { id: 'sede-004', code: 'COCEI-004', passwordHash: '', defaultSeed: 'Cocei202604', name: 'Sucursal Chetumal Insurgentes', city: 'Chetumal, Quintana Roo', address: 'Av. Insurgentes #318, Col. Centro', sanitaryResponsible: 'Q.F.B. Patricia Solís Canto', sanitaryLicense: '6029381', chemist: 'Q.F.B. Mariana Herrera Ruiz', chemistLicense: '7123456', status: 'Activo · Matutino/Vespertino' },
     ];
 
     const BASE_ANALYTE_CATALOG = [
@@ -1323,7 +1321,7 @@ const firebaseConfig = {
 
     async function ensureSeededHashes() {
       if (!appState.managerPasswordHash) {
-        appState.managerPasswordHash = await hashPassword('CoceiMaster2026#');
+        appState.managerPasswordHash = await hashPassword('CoceiMaster2027');
       }
       if (!appState.sedes || appState.sedes.length === 0) {
         appState.sedes = [];
