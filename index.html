@@ -97,7 +97,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection, getDoc, deleteField } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     window.__COCEI_CLOUD__ = {
       enabled: false,
@@ -166,46 +166,30 @@
         window.__COCEI_CLOUD__.auth = auth;
         window.__COCEI_CLOUD__.metaDocRef = metaDocRef;
 
+        // Los errores de guardado se propagan para avisar al usuario y reintentar
         window.__COCEI_CLOUD__.saveNetworkMeta = async (metaPayload) => {
-          if (!auth.currentUser) return;
-          try {
-            await setDoc(metaDocRef, {
-              ...metaPayload,
-              updatedAt: Date.now(),
-              updatedByStation: window.__STATION_ID__ || 'PC-01'
-            }, { merge: true });
-          } catch (err) {
-            console.warn('Error sincronizando directorio:', err);
-          }
+          if (!auth.currentUser) throw new Error('sin-sesion');
+          await setDoc(metaDocRef, {
+            ...metaPayload,
+            updatedAt: Date.now(),
+            updatedByStation: window.__STATION_ID__ || 'PC-01'
+          }, { merge: true });
         };
 
-        window.__COCEI_CLOUD__.saveLabBucket = async (labId, analytesPatch, runsPatch, qualPatch) => {
-          if (!auth.currentUser || !labId) return;
-          try {
-            const labDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'cocei_lab_workspaces', labId);
-            const payload = {
-              labId,
-              updatedAt: Date.now(),
-              updatedByStation: window.__STATION_ID__ || 'PC-01'
-            };
-            if (analytesPatch && Object.keys(analytesPatch).length > 0) payload.analytes = analytesPatch;
-            if (runsPatch && Object.keys(runsPatch).length > 0) {
-              const keyedRuns = {};
-              Object.entries(runsPatch).forEach(([aKey, list]) => {
-                if (Array.isArray(list)) {
-                  keyedRuns[aKey] = {};
-                  list.forEach((runObj) => { if (runObj && runObj.id) keyedRuns[aKey][runObj.id] = runObj; });
-                }
-              });
-              payload.runsById = keyedRuns;
-            }
-            if (qualPatch && Object.keys(qualPatch).length > 0) {
-              payload.qualitativeRuns = qualPatch;
-            }
-            await setDoc(labDocRef, payload, { merge: true });
-          } catch (err) {
-            console.warn('Error sincronizando laboratorio:', err);
-          }
+        // Recibe únicamente lo que cambió (así una PC no sobrescribe el resto de la sede)
+        window.__COCEI_CLOUD__.saveLabBucket = async (labId, patch) => {
+          if (!auth.currentUser || !labId) throw new Error('sin-sesion');
+          const labDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'cocei_lab_workspaces', labId);
+          const data = JSON.parse(JSON.stringify(patch));
+          Object.values(data.runsById || {}).forEach((map) => {
+            Object.keys(map).forEach((runId) => { if (map[runId] === '__DEL__') map[runId] = deleteField(); });
+          });
+          await setDoc(labDocRef, {
+            ...data,
+            labId,
+            updatedAt: Date.now(),
+            updatedByStation: window.__STATION_ID__ || 'PC-01'
+          }, { merge: true });
         };
 
         window.__COCEI_CLOUD__.releasePresence = async (labId) => {
@@ -282,13 +266,17 @@
             window.__COCEI_CLOUD__.ready = true;
             if (typeof window.initLocalApp === 'function') window.initLocalApp();
           }
-        }, () => {
+        }, (err) => {
+          window.__COCEI_CLOUD__.lastError = err.code || err.message;
+          console.error('Error leyendo Firestore:', err);
           if (!window.__COCEI_CLOUD__.ready) {
             window.__COCEI_CLOUD__.ready = true;
             if (typeof window.initLocalApp === 'function') window.initLocalApp();
           }
         });
       } catch (err) {
+        window.__COCEI_CLOUD__.lastError = err.code || err.message;
+        console.error('No se pudo conectar con Firebase:', err);
         if (typeof window.initLocalApp === 'function') window.initLocalApp();
       }
     }
@@ -1317,6 +1305,9 @@
     let pendingDeleteSedeId = null;
     let isRemoteSync = false;
     let syncDebounce = null;
+    const OUTBOX_KEY = 'GRUPO_COCEI_PENDIENTES_V1';
+    let outboxMemory = [];
+    let flushing = false;
     let boundCloudLabId = null;
 
     async function ensureSeededHashes() {
@@ -1360,17 +1351,17 @@
       return getActiveSede()?.chemistLicense || '';
     }
     function getActiveArea() { return CLINICAL_AREAS.find(a => a.id === appState.activeAreaId) || CLINICAL_AREAS[0]; }
-    function getAreaAnalytes(sedeId, areaId) { return Object.values(appState.analytes).filter(a => a.sedeId === sedeId && a.areaId === areaId); }
+    function getAreaAnalytes(sedeId, areaId) { return Object.values(appState.analytes).filter(a => a.sedeId === sedeId && a.areaId === areaId && !a.deleted); }
     function getActiveAnalyte() {
       const key = getAnalyteKey(appState.activeSedeId, appState.activeAnalyteId);
-      if (appState.analytes[key]) return appState.analytes[key];
+      if (appState.analytes[key] && !appState.analytes[key].deleted) return appState.analytes[key];
       const list = getAreaAnalytes(appState.activeSedeId, appState.activeAreaId);
       if (list.length > 0) { appState.activeAnalyteId = list[0].id; return list[0]; }
       return null;
     }
     function getAreaLevels(area, analyte) {
       if (analyte && analyte.qualitative) return [];
-      if (area && Array.isArray(area.levels)) return area.levels;
+      if (area && Array.isArray(area.levels)) return area.levels.filter(k => !analyte?.controls || analyte.controls[k]);
       if (analyte && analyte.controls) return Object.keys(analyte.controls);
       return ['normal', 'pathological'];
     }
@@ -1523,6 +1514,7 @@
       if (icon) icon.style.animation = 'spin 0.8s linear infinite';
       try {
         let cloudOk = false;
+        await Promise.race([flushOutbox(true), new Promise(r => setTimeout(r, 8000))]);
         if (window.__COCEI_CLOUD__?.enabled && window.__COCEI_CLOUD__.pullNow) {
           cloudOk = await window.__COCEI_CLOUD__.pullNow(appState.activeSedeId);
         }
@@ -1544,30 +1536,102 @@
           ljMode: appState.ljMode
         }));
       } catch (e) {}
-      if (isRemoteSync || !syncScope) return;
-      if (window.__COCEI_CLOUD__?.enabled) {
-        clearTimeout(syncDebounce);
-        syncDebounce = setTimeout(() => {
-          if ((syncScope === 'META' || syncScope === 'ALL') && window.__COCEI_CLOUD__.saveNetworkMeta) {
-            window.__COCEI_CLOUD__.saveNetworkMeta({
-              sedes: appState.sedes,
-              areaChemists: appState.areaChemists,
-              areaChemistLicenses: appState.areaChemistLicenses,
-              controlColors: appState.controlColors,
-              managerPasswordHash: appState.managerPasswordHash
-            });
-          }
-          if ((syncScope === 'LAB' || syncScope === 'ALL') && window.__COCEI_CLOUD__.saveLabBucket) {
-            const sId = appState.activeSedeId;
-            const sAnalytes = {}; const sRuns = {}; const sQual = {};
-            Object.entries(appState.analytes).forEach(([k, v]) => { if (k.startsWith(`${sId}__`)) sAnalytes[k] = v; });
-            Object.entries(appState.runs).forEach(([k, v]) => { if (k.startsWith(`${sId}__`)) sRuns[k] = v; });
-            Object.entries(appState.qualitativeRuns).forEach(([k, v]) => { if (k.startsWith(`${sId}__`)) sQual[k] = v; });
-            window.__COCEI_CLOUD__.saveLabBucket(sId, sAnalytes, sRuns, sQual);
-          }
-        }, 250);
+      if (isRemoteSync || syncScope !== 'META') return;
+      clearTimeout(syncDebounce);
+      syncDebounce = setTimeout(async () => {
+        try {
+          if (!window.__COCEI_CLOUD__?.saveNetworkMeta) throw new Error('sin-conexion');
+          await window.__COCEI_CLOUD__.saveNetworkMeta({
+            sedes: appState.sedes,
+            areaChemists: appState.areaChemists,
+            areaChemistLicenses: appState.areaChemistLicenses,
+            controlColors: appState.controlColors,
+            managerPasswordHash: appState.managerPasswordHash
+          });
+        } catch (err) {
+          reportSaveError(err, 'El cambio de sedes/configuración NO se guardó en la nube.');
+        }
+      }, 250);
+    }
+
+    // Cola de pendientes: cada cambio queda en este navegador hasta que la nube lo confirme
+    function readOutbox() {
+      try { return JSON.parse(localStorage.getItem(OUTBOX_KEY)) || outboxMemory; } catch (e) { return outboxMemory; }
+    }
+    function writeOutbox(list) {
+      outboxMemory = list;
+      try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); }
+      catch (e) { showToast('No se pudo crear el respaldo local. No cierre esta pestaña.', 'error'); }
+    }
+    function describeSaveError(err) {
+      const code = err?.code || window.__COCEI_CLOUD__?.lastError || err?.message || 'desconocido';
+      const help = {
+        'permission-denied': 'Las reglas de Firestore rechazan la escritura.',
+        'auth/admin-restricted-operation': 'Falta habilitar el acceso Anónimo en Firebase Authentication.',
+        'auth/operation-not-allowed': 'Falta habilitar el acceso Anónimo en Firebase Authentication.',
+        'resource-exhausted': 'Se agotó la cuota de Firebase.',
+        'invalid-argument': 'Firestore rechazó el tamaño o formato de los datos.'
+      };
+      return `${help[code] || 'Sin conexión con Firebase.'} [${code}]`;
+    }
+    function reportSaveError(err, prefix) {
+      console.error(prefix, err);
+      showToast(`${prefix} ${describeSaveError(err)}`, 'error');
+      renderHeaderLiveStatus();
+    }
+    function queueLabSave(patch, okMessage) {
+      const op = { id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, labId: appState.activeSedeId, patch: JSON.parse(JSON.stringify(patch)), okMessage };
+      writeOutbox([...readOutbox(), op]);
+      renderHeaderLiveStatus();
+      flushOutbox(true);
+      setTimeout(() => {
+        if (readOutbox().some(p => p.id === op.id)) showToast('Aún sin confirmar en la nube. El dato quedó respaldado en este navegador y se reintentará.', 'warning');
+      }, 8000);
+    }
+    async function flushOutbox(notify) {
+      if (flushing) return false;
+      flushing = true;
+      try {
+        let op;
+        while ((op = readOutbox()[0])) {
+          if (!window.__COCEI_CLOUD__?.saveLabBucket) throw new Error('sin-conexion');
+          await window.__COCEI_CLOUD__.saveLabBucket(op.labId, op.patch);
+          writeOutbox(readOutbox().filter(p => p.id !== op.id));
+          window.__COCEI_CLOUD__.lastError = null;
+          if (op.okMessage) showToast(op.okMessage, 'success');
+        }
+        return true;
+      } catch (err) {
+        window.__COCEI_CLOUD__.lastError = err.code || window.__COCEI_CLOUD__.lastError || err.message;
+        if (notify) reportSaveError(err, 'NO se guardó en la nube (queda respaldado en este navegador).');
+        return false;
+      } finally {
+        flushing = false;
+        renderHeaderLiveStatus();
       }
     }
+    function sortAndEvaluate(aKey, list) {
+      const an = appState.analytes[aKey];
+      const area = an ? CLINICAL_AREAS.find(a => a.id === an.areaId) : null;
+      list.sort((a, b) => (a.datetime || '').localeCompare(b.datetime || '') || (a.runNumber || 0) - (b.runNumber || 0));
+      return evaluateWestgardSeries(list, getAreaLevels(area, an), an);
+    }
+    // Vuelve a mostrar los cambios que todavía no confirma la nube
+    function applyPending() {
+      readOutbox().forEach(({ labId, patch }) => {
+        ensureSedeInitialized(labId);
+        Object.assign(appState.analytes, JSON.parse(JSON.stringify(patch.analytes || {})));
+        Object.entries(patch.runsById || {}).forEach(([aKey, map]) => {
+          const byId = {};
+          if (Object.keys(map).length > 0) (appState.runs[aKey] || []).forEach(r => { byId[r.id] = r; });
+          Object.entries(map).forEach(([id, run]) => { if (run === '__DEL__') delete byId[id]; else byId[id] = run; });
+          appState.runs[aKey] = sortAndEvaluate(aKey, Object.values(byId));
+        });
+        Object.assign(appState.qualitativeRuns, JSON.parse(JSON.stringify(patch.qualitativeRuns || {})));
+      });
+    }
+    window.addEventListener('online', () => flushOutbox(false));
+    setInterval(() => { if (readOutbox().length) flushOutbox(false); }, 30000);
 
     window.applyMetaCloudUpdate = (meta) => {
       if (!meta) return;
@@ -1593,16 +1657,11 @@
         if (data.analytes) Object.assign(appState.analytes, data.analytes);
         if (data.runsById) {
           Object.entries(data.runsById).forEach(([aKey, map]) => {
-            if (map && typeof map === 'object') {
-              const an = appState.analytes[aKey];
-              const area = an ? CLINICAL_AREAS.find(a => a.id === an.areaId) : null;
-              const lvls = getAreaLevels(area, an);
-              const list = Object.values(map).sort((a, b) => (a.datetime || '').localeCompare(b.datetime || '') || (a.runNumber || 0) - (b.runNumber || 0));
-              appState.runs[aKey] = evaluateWestgardSeries(list, lvls, an);
-            }
+            if (map && typeof map === 'object') appState.runs[aKey] = sortAndEvaluate(aKey, Object.values(map));
           });
         }
         if (data.qualitativeRuns) Object.assign(appState.qualitativeRuns, data.qualitativeRuns);
+        applyPending();
         if (appState.role) renderAll();
       } finally { isRemoteSync = false; }
     };
@@ -1897,7 +1956,12 @@
       if (!badgeEl || !analyte) return;
       const stations = getActiveLabWorkstations(appState.activeSedeId);
       const pcPill = `<span class="px-2.5 py-0.5 rounded-full bg-white/10 text-sky-200 border border-white/15 font-metro mr-1.5">${stations.length} PC(s) en línea</span>`;
-      badgeEl.innerHTML = `${pcPill}<span class="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-bold">Nube Activa</span>`;
+      const pending = readOutbox().length;
+      const cloudError = window.__COCEI_CLOUD__?.lastError || (window.__COCEI_CLOUD__?.enabled ? null : 'sin-conexion');
+      const [tone, label] = cloudError ? ['bg-red-500/20 text-red-300 border-red-400/30', `Nube sin conexión${pending ? ` · ${pending} sin guardar` : ''}`]
+        : pending ? ['bg-amber-500/20 text-amber-300 border-amber-400/30', `${pending} cambio(s) por confirmar`]
+        : ['bg-emerald-500/20 text-emerald-300 border-emerald-400/30', 'Nube Activa'];
+      badgeEl.innerHTML = `${pcPill}<span class="px-2.5 py-1 rounded-full ${tone} border font-bold">${label}</span>`;
     }
     window.renderHeaderLiveStatus = renderHeaderLiveStatus;
 
@@ -2057,7 +2121,7 @@
         });
         appState.runs[key] = evaluateWestgardSeries(appState.runs[key] || [], lvls, analyte);
       }
-      saveAppState('LAB'); toggleMetroEdit(false); renderAll(); showToast('Parámetros actualizados.', 'success');
+      queueLabSave({ analytes: { [key]: analyte } }, 'Parámetros guardados en la nube.'); toggleMetroEdit(false); renderAll();
     }
     function setControlColor(levelKey, hex) { appState.controlColors[levelKey] = hex; saveAppState('META'); renderModule03(); }
     function resetControlColorsToDefault() { appState.controlColors = { ...DEFAULT_CONTROL_COLORS }; saveAppState('META'); renderModule03(); }
@@ -2158,7 +2222,7 @@
         const list = appState.qualitativeRuns[key] || [];
         list.push({ id: `qrun-${Date.now()}`, runNumber, dayOfMonth, datetime, shift, chemist, negResult, posResult, concordant });
         appState.qualitativeRuns[key] = list;
-        showMonthOf(datetime); saveAppState('LAB'); renderAll(); showToast('Corrida registrada en la nube.', 'success'); return;
+        showMonthOf(datetime); queueLabSave({ qualitativeRuns: { [key]: list } }, 'Corrida registrada en la nube.'); renderAll(); return;
       }
       const lvls = getAreaLevels(area, an);
       const values = {}; const zScores = {}; const lotSnapshot = {}; const lotParamsSnapshot = {};
@@ -2170,7 +2234,8 @@
       const existing = appState.runs[key] || [];
       const evaluated = evaluateWestgardSeries([...existing, { id: `run-${Date.now()}`, runNumber, dayOfMonth, datetime, shift, chemist, lotSnapshot, lotParamsSnapshot, values, zScores }], lvls, an);
       appState.runs[key] = evaluated;
-      showMonthOf(datetime); saveAppState('LAB'); renderAll(); showToast('Corrida guardada y sincronizada en todas las sedes.', 'success');
+      const newRun = evaluated[evaluated.length - 1];
+      showMonthOf(datetime); queueLabSave({ runsById: { [key]: { [newRun.id]: newRun } } }, 'Corrida guardada en la nube.'); renderAll();
     }
 
     // =======================================================================
@@ -2178,12 +2243,147 @@
     // =======================================================================
     function setLJChartMode(mode) { appState.ljMode = mode; renderModule03(); }
     function setLJScale(scale) { appState.ljScale = scale; renderModule03(); }
+    function syncLJButtons() {
+      const base = 'px-3 py-1.5 rounded-lg transition cursor-pointer ';
+      [['lj-scale-z', appState.ljScale === 'z'], ['lj-scale-real', appState.ljScale === 'real'], ['lj-mode-all', appState.ljMode !== 'stacked'], ['lj-mode-stacked', appState.ljMode === 'stacked']].forEach(([id, on]) => {
+        const btn = document.getElementById(id);
+        if (btn) btn.className = base + (on ? 'bg-white text-brand-900 shadow-sm' : 'text-slate-600 hover:text-slate-900');
+      });
+    }
+    function escLJ(v) { return String(v ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+    // Parámetros (lote, media, DE) vigentes cuando se registró cada corrida
+    function getRunLevelParams(run, lk, analyte) {
+      const p = run.lotParamsSnapshot?.[lk] || analyte.controls?.[lk] || {};
+      return { lot: run.lotSnapshot?.[lk] || p.lot || '—', mean: Number(p.mean), sd: Number(p.sd) };
+    }
+    // Agrupa corridas consecutivas que comparten lote, media y DE
+    function getLotSegments(runs, lk, analyte) {
+      const segments = [];
+      runs.forEach((r, i) => {
+        if (r.zScores?.[lk] == null) return;
+        const p = getRunLevelParams(r, lk, analyte);
+        const last = segments[segments.length - 1];
+        if (last && last.lot === p.lot && last.mean === p.mean && last.sd === p.sd) { last.points.push(i); return; }
+        segments.push({ ...p, points: [i] });
+      });
+      return segments;
+    }
+
+    function buildLJPanel(runs, levels, analyte, lvls, isReal) {
+      const W = 1200, H = 360, padL = 70, padR = 30, padT = 30, padB = 45;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const step = plotW / Math.max(1, runs.length);
+      const xOf = idx => padL + (idx + 0.5) * step;
+      const series = levels.map(lk => ({ lk, segments: getLotSegments(runs, lk, analyte), color: appState.controlColors[lk] || LEVEL_META[lk].defaultColor }));
+
+      let yMin = -4, yMax = 4;
+      if (isReal) {
+        const ys = [];
+        series.forEach(({ lk, segments }) => segments.forEach(seg => {
+          ys.push(seg.mean - 3.5 * seg.sd, seg.mean + 3.5 * seg.sd);
+          seg.points.forEach(i => ys.push(Number(runs[i].values?.[lk])));
+        }));
+        const valid = ys.filter(Number.isFinite);
+        if (!valid.length) return '';
+        yMin = Math.min(...valid); yMax = Math.max(...valid);
+        if (yMin === yMax) { yMin -= 1; yMax += 1; }
+      }
+      const yOf = v => padT + ((yMax - Math.max(yMin, Math.min(yMax, v))) / (yMax - yMin)) * plotH;
+      const line = (x1, x2, y, color, width, dash) => `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${color}" stroke-width="${width}"${dash ? ' stroke-dasharray="5 4"' : ''}/>`;
+      const label = (x, y, text, anchor, color, size) => `<text x="${x}" y="${y}" text-anchor="${anchor}" font-size="${size || 11}" fill="${color || '#334155'}" font-family="JetBrains Mono">${text}</text>`;
+      const styleOf = k => k === 0 ? ['#059669', 2, false] : Math.abs(k) === 3 ? ['#DC2626', 1.2, true] : Math.abs(k) === 2 ? ['#CA8A04', 1.2, true] : ['#CBD5E1', 1, false];
+
+      let svg = `<svg viewBox="0 0 ${W} ${H}" class="w-full h-auto min-w-[720px]">`;
+      if (!isReal) {
+        [-3, -2, -1, 0, 1, 2, 3].forEach(z => {
+          svg += line(padL, W - padR, yOf(z), ...styleOf(z));
+          svg += label(padL - 8, yOf(z) + 4, `${z > 0 ? '+' : ''}${z}DE`, 'end');
+        });
+      } else {
+        for (let t = 0; t <= 6; t++) {
+          const v = yMin + (yMax - yMin) * t / 6;
+          svg += label(padL - 8, yOf(v) + 4, v.toFixed(yMax - yMin < 10 ? 2 : 1), 'end');
+        }
+        svg += `<text transform="translate(14 ${padT + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="11" fill="#334155">${escLJ(analyte.unit)}</text>`;
+        // Límites escalonados: cada lote tiene su propia media y DE
+        series.forEach(({ segments }) => segments.forEach((seg, s) => {
+          const x1 = s === 0 ? padL : xOf(seg.points[0]) - step / 2;
+          const x2 = s === segments.length - 1 ? W - padR : xOf(segments[s + 1].points[0]) - step / 2;
+          [-3, -2, 0, 2, 3].forEach(k => { svg += line(x1, x2, yOf(seg.mean + k * seg.sd), ...styleOf(k)); });
+          svg += label(x1 + 4, yOf(seg.mean) - 4, `μ ${seg.mean} · DE ${seg.sd}`, 'start', '#047857', 10);
+        }));
+      }
+
+      // Línea vertical en cada cambio de lote (o de límites)
+      const drawn = new Set();
+      series.forEach(({ lk, segments }) => segments.slice(1).forEach((seg, s) => {
+        const x = xOf(seg.points[0]) - step / 2;
+        const text = seg.lot !== segments[s].lot ? `Cambio a Lote ${escLJ(seg.lot)}` : 'Nuevos límites';
+        const tag = `${x}|${text}`;
+        if (drawn.has(tag)) return;
+        const row = [...drawn].filter(t => t.startsWith(`${x}|`)).length;
+        drawn.add(tag);
+        const boxW = text.length * 6.4 + 10, boxX = Math.min(W - boxW, Math.max(padL, x - boxW / 2));
+        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#F59E0B" stroke-width="2" stroke-dasharray="6 6"/>`;
+        svg += `<rect x="${boxX}" y="${4 + row * 18}" width="${boxW}" height="16" rx="4" fill="#F59E0B"/>`;
+        svg += label(boxX + boxW / 2, 15.5 + row * 18, text, 'middle', '#0F172A', 10);
+      }));
+
+      series.forEach(({ lk, segments, color }) => segments.forEach(seg => {
+        const yVal = i => isReal ? Number(runs[i].values?.[lk]) : runs[i].zScores[lk];
+        const points = seg.points.filter(i => Number.isFinite(yVal(i)));
+        // La línea de tendencia se corta en cada cambio de lote
+        if (points.length >= 2) svg += `<polyline points="${points.map(i => `${xOf(i)},${yOf(yVal(i))}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
+        points.forEach(i => {
+          const r = runs[i], z = r.zScores[lk];
+          const tip = [`#C${r.runNumber} · ${r.datetime}`, getLevelDisplayLabel(lk, lvls), `Valor: ${r.values?.[lk]} ${analyte.unit}`, `SDI: ${z >= 0 ? '+' : ''}${z.toFixed(2)}`, `Lote: ${seg.lot}`, `Químico: ${r.chemist || ''}`].join('\n');
+          svg += `<circle cx="${xOf(i)}" cy="${yOf(yVal(i))}" r="5" fill="${color}" stroke="#fff" stroke-width="1.5" data-tip="${escLJ(tip)}" style="cursor:pointer"/>`;
+        });
+      }));
+      const every = Math.ceil(runs.length / 31);
+      runs.forEach((r, i) => { if (i % every === 0) svg += label(xOf(i), H - 16, `#C${r.runNumber}`, 'middle', '#334155', 10); });
+      return svg + '</svg>';
+    }
+
+    // Tarjetas de resumen por lote
+    function buildLJLotCards(runs, lk, analyte, lvls) {
+      return getLotSegments(runs, lk, analyte).map(seg => {
+        const f = v => Number(v.toFixed(3));
+        const first = runs[seg.points[0]].runNumber, last = runs[seg.points[seg.points.length - 1]].runNumber;
+        return `<div class="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+          <div class="font-extrabold" style="color:${appState.controlColors[lk] || LEVEL_META[lk].defaultColor}">${getLevelDisplayLabel(lk, lvls)} · Lote ${escLJ(seg.lot)} (C${first}–C${last})</div>
+          <div>Media = <strong>${seg.mean}</strong> ${escLJ(analyte.unit)} · DE = <strong>${seg.sd}</strong></div>
+          <div class="text-slate-500">±2DE: ${f(seg.mean - 2 * seg.sd)} – ${f(seg.mean + 2 * seg.sd)} | ±3DE: ${f(seg.mean - 3 * seg.sd)} – ${f(seg.mean + 3 * seg.sd)}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function bindLJTooltip(wrapper) {
+      const tipBox = document.getElementById('lj-hover-tooltip');
+      if (!tipBox) return;
+      tipBox.classList.add('hidden');
+      wrapper.onmouseleave = () => tipBox.classList.add('hidden');
+      wrapper.onmousemove = wrapper.onclick = (e) => {
+        const tip = e.target.getAttribute?.('data-tip');
+        if (!tip) { tipBox.classList.add('hidden'); return; }
+        tipBox.textContent = tip;
+        tipBox.style.whiteSpace = 'pre-line';
+        tipBox.classList.remove('hidden');
+        tipBox.style.left = `${Math.max(4, Math.min(e.clientX + 14, window.innerWidth - tipBox.offsetWidth - 8))}px`;
+        tipBox.style.top = `${Math.max(4, Math.min(e.clientY + 14, window.innerHeight - tipBox.offsetHeight - 8))}px`;
+      };
+    }
+
     function renderModule03() {
       const wrapper = document.getElementById('lj-chart-wrapper');
       const analyte = getActiveAnalyte(); const area = getActiveArea();
+      syncLJButtons();
       if (!wrapper || !analyte) return;
+      bindLJTooltip(wrapper);
       const key = getAnalyteKey(appState.activeSedeId, analyte.id);
-      const runs = getFilteredRuns((analyte.qualitative || area.qualitative) ? (appState.qualitativeRuns[key] || []) : (appState.runs[key] || []));
+      const runs = getFilteredRuns((analyte.qualitative || area.qualitative) ? (appState.qualitativeRuns[key] || []) : (appState.runs[key] || []))
+        .slice().sort((a, b) => (a.datetime || '').localeCompare(b.datetime || '') || (a.runNumber || 0) - (b.runNumber || 0));
       if (runs.length === 0) {
         wrapper.innerHTML = `<div class="p-10 text-center rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500">Sin corridas registradas en este rango.</div>`;
         return;
@@ -2193,30 +2393,13 @@
         return;
       }
       const lvls = getAreaLevels(area, analyte);
-      const W = 1200, H = 360, padL = 70, padR = 30, padT = 30, padB = 45;
-      const plotW = W - padL - padR, plotH = H - padT - padB;
-      const yOf = z => padT + ((4 - Math.max(-4, Math.min(4, z))) / 8) * plotH;
-      const xOf = idx => padL + ((idx + 0.5) * plotW / Math.max(1, runs.length));
-      let svg = `<svg viewBox="0 0 ${W} ${H}" class="w-full h-auto min-w-[720px]">`;
-      [-3, -2, -1, 0, 1, 2, 3].forEach(z => {
-        const y = yOf(z);
-        svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${z === 0 ? '#059669' : Math.abs(z) === 3 ? '#DC2626' : '#CBD5E1'}" stroke-width="${z === 0 ? 2 : 1}"/>`;
-        svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" font-size="11" font-family="JetBrains Mono">${z > 0 ? '+' : ''}${z}DE</text>`;
-      });
-      lvls.forEach(lk => {
-        const color = appState.controlColors[lk] || LEVEL_META[lk].defaultColor;
-        const pts = runs.map((r, i) => r.zScores?.[lk] != null ? `${xOf(i)},${yOf(r.zScores[lk])}` : null).filter(Boolean);
-        if (pts.length >= 2) svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
-        runs.forEach((r, i) => {
-          const z = r.zScores?.[lk]; if (z == null) return;
-          svg += `<circle cx="${xOf(i)}" cy="${yOf(z)}" r="5" fill="${color}" stroke="#fff" stroke-width="1.5"/>`;
-        });
-      });
-      runs.forEach((r, i) => {
-        svg += `<text x="${xOf(i)}" y="${H - 16}" text-anchor="middle" font-size="10" font-family="JetBrains Mono">#C${r.runNumber}</text>`;
-      });
-      svg += `</svg>`;
-      wrapper.innerHTML = svg;
+      const isReal = appState.ljScale === 'real';
+      // En unidades reales cada nivel usa su propio panel (sus concentraciones son muy distintas)
+      const panels = (isReal || appState.ljMode === 'stacked') ? lvls.map(lk => [lk]) : [lvls];
+      wrapper.innerHTML = panels.map(levels => {
+        const title = panels.length > 1 ? `<div class="text-xs font-extrabold text-slate-700 mt-3">${getLevelDisplayLabel(levels[0], lvls)}</div>` : '';
+        return title + buildLJPanel(runs, levels, analyte, lvls, isReal);
+      }).join('') + `<div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">${lvls.map(lk => buildLJLotCards(runs, lk, analyte, lvls)).join('')}</div>`;
     }
 
     function renderModule04() {
@@ -2240,7 +2423,7 @@
       const an = getActiveAnalyte(); const key = getAnalyteKey(appState.activeSedeId, an.id);
       if (isQual) appState.qualitativeRuns[key] = (appState.qualitativeRuns[key] || []).filter(r => r.id !== runId);
       else appState.runs[key] = evaluateWestgardSeries((appState.runs[key] || []).filter(r => r.id !== runId), getAreaLevels(getActiveArea(), an), an);
-      saveAppState('LAB'); renderAll(); showToast('Corrida eliminada.', 'info');
+      queueLabSave(isQual ? { qualitativeRuns: { [key]: appState.qualitativeRuns[key] } } : { runsById: { [key]: { [runId]: '__DEL__' } } }, 'Corrida eliminada.'); renderAll();
     }
 
     function openLabsDirectoryModal() { document.getElementById('labs-directory-modal').classList.remove('hidden'); renderLabsDirectoryTable(); refreshIcons(); }
@@ -2278,29 +2461,39 @@
       document.getElementById('global-audit-modal').classList.remove('hidden');
     }
     function closeGlobalAuditModal() { document.getElementById('global-audit-modal').classList.add('hidden'); }
-    function openNewAnalyteModal() { document.getElementById('na-edit-mode').value = ''; document.getElementById('new-analyte-modal').classList.remove('hidden'); }
-    function openEditAnalyteModal() { const an = getActiveAnalyte(); if (!an) return; document.getElementById('na-edit-mode').value = an.id; document.getElementById('na-name').value = an.name; document.getElementById('new-analyte-modal').classList.remove('hidden'); }
+    function openNewAnalyteModal() { document.querySelector('#new-analyte-modal form').reset(); document.getElementById('na-edit-mode').value = ''; document.getElementById('new-analyte-modal').classList.remove('hidden'); }
+    function openEditAnalyteModal() { const an = getActiveAnalyte(); if (!an) return; document.getElementById('na-edit-mode').value = an.id; const fields = { 'na-name': an.name, 'na-unit': an.unit, 'na-tea': an.tea, 'na-n-mean': an.controls?.normal?.mean, 'na-n-sd': an.controls?.normal?.sd, 'na-analyzer': an.analyzer, 'na-method': an.method }; Object.entries(fields).forEach(([id, v]) => { if (v !== undefined) document.getElementById(id).value = v; }); document.getElementById('new-analyte-modal').classList.remove('hidden'); }
     function closeNewAnalyteModal() { document.getElementById('new-analyte-modal').classList.add('hidden'); }
     function handleSaveAnalyteModal(e) {
       e.preventDefault(); const area = getActiveArea(); const id = document.getElementById('na-edit-mode').value || `custom_${Date.now()}`;
       const key = getAnalyteKey(appState.activeSedeId, id);
       const mean = parseFloat(document.getElementById('na-n-mean').value) || 100; const sd = parseFloat(document.getElementById('na-n-sd').value) || 2;
-      appState.analytes[key] = { id, sedeId: appState.activeSedeId, areaId: area.id, name: document.getElementById('na-name').value.trim(), unit: document.getElementById('na-unit').value.trim(), tea: parseFloat(document.getElementById('na-tea').value) || 10, analyzer: document.getElementById('na-analyzer').value.trim(), method: document.getElementById('na-method').value.trim(), manufacturer: 'Control Interno COCEI', qualitative: area.qualitative, controls: area.qualitative ? {} : { normal: { lot: 'LOT-N26', exp: '2027-06-30', mean, sd }, pathological: { lot: 'LOT-P26', exp: '2027-06-30', mean: Number((mean * 1.8).toFixed(2)), sd: Number((sd * 1.6).toFixed(2)) } } };
-      appState.activeAnalyteId = id; saveAppState('LAB'); closeNewAnalyteModal(); renderAll(); showToast('Analito guardado.', 'success');
+      const prev = appState.analytes[key];
+      const fields = { name: document.getElementById('na-name').value.trim(), unit: document.getElementById('na-unit').value.trim(), tea: parseFloat(document.getElementById('na-tea').value) || 10, analyzer: document.getElementById('na-analyzer').value.trim(), method: document.getElementById('na-method').value.trim() };
+      if (prev) {
+        // Editar conserva lotes, caducidades, fabricante y los demás niveles de control
+        Object.assign(prev, fields);
+        if (prev.controls?.normal) Object.assign(prev.controls.normal, { mean, sd });
+        appState.runs[key] && (appState.runs[key] = sortAndEvaluate(key, appState.runs[key]));
+      } else {
+        appState.analytes[key] = { id, sedeId: appState.activeSedeId, areaId: area.id, ...fields, manufacturer: 'Control Interno COCEI', qualitative: area.qualitative, controls: area.qualitative ? {} : { normal: { lot: 'LOT-N26', exp: '2027-06-30', mean, sd }, pathological: { lot: 'LOT-P26', exp: '2027-06-30', mean: Number((mean * 1.8).toFixed(2)), sd: Number((sd * 1.6).toFixed(2)) } } };
+        if (area.qualitative) appState.qualitativeRuns[key] = []; else appState.runs[key] = [];
+      }
+      appState.activeAnalyteId = id; queueLabSave({ analytes: { [key]: appState.analytes[key] } }, 'Analito guardado en la nube.'); closeNewAnalyteModal(); renderAll();
     }
     function openDeleteAnalyteConfirm() { document.getElementById('delete-analyte-msg').textContent = `¿Eliminar "${getActiveAnalyte()?.name}"?`; document.getElementById('delete-analyte-modal').classList.remove('hidden'); }
     function closeDeleteAnalyteModal() { document.getElementById('delete-analyte-modal').classList.add('hidden'); }
-    function confirmDeleteAnalyte() { const an = getActiveAnalyte(); if (!an) return; const key = getAnalyteKey(appState.activeSedeId, an.id); delete appState.analytes[key]; delete appState.runs[key]; saveAppState('LAB'); closeDeleteAnalyteModal(); renderAll(); }
+    function confirmDeleteAnalyte() { const an = getActiveAnalyte(); if (!an) return; const key = getAnalyteKey(appState.activeSedeId, an.id); an.deleted = true; queueLabSave({ analytes: { [key]: an } }, 'Analito eliminado.'); closeDeleteAnalyteModal(); renderAll(); }
     function openResetCCIModal() { document.getElementById('reset-cci-modal').classList.remove('hidden'); }
     function closeResetCCIModal() { document.getElementById('reset-cci-modal').classList.add('hidden'); }
-    function confirmResetCCI() { const an = getActiveAnalyte(); if (!an) return; appState.runs[getAnalyteKey(appState.activeSedeId, an.id)] = []; saveAppState('LAB'); closeResetCCIModal(); renderAll(); }
+    function confirmResetCCI() { const an = getActiveAnalyte(); if (!an) return; appState.runs[getAnalyteKey(appState.activeSedeId, an.id)] = []; const key = getAnalyteKey(appState.activeSedeId, an.id); queueLabSave({ runsById: { [key]: {} } }, 'Corridas del analito reiniciadas.'); closeResetCCIModal(); renderAll(); }
 
     function showToast(message, type = 'info') {
       const box = document.getElementById('toast-container'); if (!box) return;
       const color = type === 'success' ? 'bg-emerald-900 text-white border-emerald-500' : type === 'error' ? 'bg-red-900 text-white border-red-500' : type === 'warning' ? 'bg-amber-900 text-white border-amber-500' : 'bg-brand-900 text-white border-sky-500';
       const el = document.createElement('div');
       el.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-xl text-xs font-bold ${color}`;
-      el.textContent = message; box.appendChild(el); setTimeout(() => el.remove(), 3800);
+      el.textContent = message; box.appendChild(el); setTimeout(() => el.remove(), type === 'error' ? 15000 : 3800);
     }
     function refreshIcons() { if (window.lucide?.createIcons) window.lucide.createIcons(); }
     function renderAll() { syncCalendarDropdowns(); renderHeader(); renderAreasAndAnalyteBar(); renderModule01(); renderModule02(); renderModule03(); renderModule04(); renderModule05(); refreshIcons(); }
@@ -2322,7 +2515,9 @@
         }
       } catch (e) {}
       ensureSedeInitialized(appState.activeSedeId);
+      applyPending();
       syncScreens();
+      flushOutbox(true);
     };
   </script>
 </body>
