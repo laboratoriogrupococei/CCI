@@ -1642,6 +1642,7 @@
         if (meta.areaChemistLicenses) appState.areaChemistLicenses = meta.areaChemistLicenses;
         if (meta.controlColors) appState.controlColors = { ...DEFAULT_CONTROL_COLORS, ...meta.controlColors };
         if (meta.managerPasswordHash) appState.managerPasswordHash = meta.managerPasswordHash;
+        if (!document.getElementById('labs-directory-modal').classList.contains('hidden')) renderLabsDirectoryTable();
         if (appState.role) renderAll();
         else {
           const counter = document.getElementById('login-sedes-counter');
@@ -2428,11 +2429,18 @@
 
     function openLabsDirectoryModal() { document.getElementById('labs-directory-modal').classList.remove('hidden'); renderLabsDirectoryTable(); refreshIcons(); }
     function closeLabsDirectoryModal() { document.getElementById('labs-directory-modal').classList.add('hidden'); }
+    // Personal capturado dentro de cada sede (Responsable Sanitario y químicos por área)
+    function getDirStaffHtml(sede) {
+      const line = (role, name, license) => name
+        ? `<div class="text-[11px] text-slate-500"><strong>${role}:</strong> ${escLJ(name)}${license ? ` (Céd. ${escLJ(license)})` : ''}</div>` : '';
+      return line('Resp. Sanitario', sede.sanitaryResponsible, sede.sanitaryLicense)
+        + CLINICAL_AREAS.map(a => line(a.name, appState.areaChemists?.[`${sede.id}__${a.id}`], appState.areaChemistLicenses?.[`${sede.id}__${a.id}`])).join('');
+    }
     function renderLabsDirectoryTable() {
       const tbody = document.getElementById('dir-sedes-tbody');
       const q = (document.getElementById('dir-search-input')?.value || '').toLowerCase();
       tbody.innerHTML = appState.sedes.filter(s => `${s.code} ${s.name} ${s.city}`.toLowerCase().includes(q)).map(s => `
-        <tr><td class="p-3 font-metro font-bold">${s.code}<div class="text-[10px] text-emerald-700">SHA-256 Protegido</div></td><td class="p-3"><strong>${s.name}</strong><div class="text-[11px] text-slate-500">${s.city}</div></td><td class="p-3">${s.chemist}</td><td class="p-3">${s.status}</td><td class="p-3 text-right"><button type="button" onclick="openDirEditForm('${s.id}')" class="px-2 py-1 rounded bg-sky-50 text-sky-800 font-bold cursor-pointer">Editar</button></td></tr>`).join('');
+        <tr><td class="p-3 font-metro font-bold">${s.code}<div class="text-[10px] text-emerald-700">SHA-256 Protegido</div></td><td class="p-3"><strong>${s.name}</strong><div class="text-[11px] text-slate-500">${s.city}</div></td><td class="p-3">${s.chemist}${getDirStaffHtml(s)}</td><td class="p-3">${s.status}</td><td class="p-3 text-right"><button type="button" onclick="openDirEditForm('${s.id}')" class="px-2 py-1 rounded bg-sky-50 text-sky-800 font-bold cursor-pointer">Editar</button></td></tr>`).join('');
     }
     function openDirEditForm(id) {
       const s = appState.sedes.find(x => x.id === id); if (!s) return;
