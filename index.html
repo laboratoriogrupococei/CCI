@@ -2271,9 +2271,7 @@
     }
 
     function buildLJPanel(runs, levels, analyte, lvls, isReal) {
-      // Vista Integrada en unidades reales: todos los niveles comparten el eje, con más altura para distinguirlos
-      const combined = isReal && levels.length > 1;
-      const W = 1200, H = combined ? 540 : 360, padL = 70, padR = 30, padT = combined ? 8 + 18 * levels.length : 30, padB = 45;
+      const W = 1200, H = 360, padL = 70, padR = 30, padT = 30, padB = 45;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const step = plotW / Math.max(1, runs.length);
       const xOf = idx => padL + (idx + 0.5) * step;
@@ -2303,18 +2301,17 @@
           svg += label(padL - 8, yOf(z) + 4, `${z > 0 ? '+' : ''}${z}DE`, 'end');
         });
       } else {
-        const ticks = combined ? 10 : 6;
-        for (let t = 0; t <= ticks; t++) {
-          const v = yMin + (yMax - yMin) * t / ticks;
+        for (let t = 0; t <= 6; t++) {
+          const v = yMin + (yMax - yMin) * t / 6;
           svg += label(padL - 8, yOf(v) + 4, v.toFixed(yMax - yMin < 10 ? 2 : 1), 'end');
         }
         svg += `<text transform="translate(14 ${padT + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="11" fill="#334155">${escLJ(analyte.unit)}</text>`;
         // Límites escalonados: cada lote tiene su propia media y DE
-        series.forEach(({ lk, color, segments }) => segments.forEach((seg, s) => {
+        series.forEach(({ segments }) => segments.forEach((seg, s) => {
           const x1 = s === 0 ? padL : xOf(seg.points[0]) - step / 2;
           const x2 = s === segments.length - 1 ? W - padR : xOf(segments[s + 1].points[0]) - step / 2;
-          [-3, -2, 0, 2, 3].forEach(k => { svg += line(x1, x2, yOf(seg.mean + k * seg.sd), ...(combined && k === 0 ? [color, 2, false] : styleOf(k))); });
-          svg += label(x1 + 4, yOf(seg.mean) - 4, `${combined ? `${LEVEL_META[lk].short.replace('Control ', '')}: ` : ''}μ ${seg.mean} · DE ${seg.sd}`, 'start', combined ? color : '#047857', 10);
+          [-3, -2, 0, 2, 3].forEach(k => { svg += line(x1, x2, yOf(seg.mean + k * seg.sd), ...styleOf(k)); });
+          svg += label(x1 + 4, yOf(seg.mean) - 4, `μ ${seg.mean} · DE ${seg.sd}`, 'start', '#047857', 10);
         }));
       }
 
@@ -2322,8 +2319,7 @@
       const drawn = new Set();
       series.forEach(({ lk, segments }) => segments.slice(1).forEach((seg, s) => {
         const x = xOf(seg.points[0]) - step / 2;
-        const change = seg.lot !== segments[s].lot ? `Cambio a Lote ${escLJ(seg.lot)}` : 'Nuevos límites';
-        const text = combined ? `${LEVEL_META[lk].short.replace('Control ', '')}: ${change}` : change;
+        const text = seg.lot !== segments[s].lot ? `Cambio a Lote ${escLJ(seg.lot)}` : 'Nuevos límites';
         const tag = `${x}|${text}`;
         if (drawn.has(tag)) return;
         const row = [...drawn].filter(t => t.startsWith(`${x}|`)).length;
@@ -2398,8 +2394,8 @@
       }
       const lvls = getAreaLevels(area, analyte);
       const isReal = appState.ljScale === 'real';
-      // Vista Integrada: un solo gráfico; Paneles Separados: uno por nivel (en ambas escalas)
-      const panels = appState.ljMode === 'stacked' ? lvls.map(lk => [lk]) : [lvls];
+      // En unidades reales cada nivel usa su propio panel (sus concentraciones son muy distintas)
+      const panels = (isReal || appState.ljMode === 'stacked') ? lvls.map(lk => [lk]) : [lvls];
       wrapper.innerHTML = panels.map(levels => {
         const title = panels.length > 1 ? `<div class="text-xs font-extrabold text-slate-700 mt-3">${getLevelDisplayLabel(levels[0], lvls)}</div>` : '';
         return title + buildLJPanel(runs, levels, analyte, lvls, isReal);
